@@ -337,6 +337,13 @@ def main() -> None:
                     st.divider()
                     st.markdown("**Manage Schedule**")
                     act_col1, act_col2 = st.columns(2)
+                    cb_col1, cb_col2 = st.columns(2)
+
+                    with cb_col2:
+                        confirm_delete = st.checkbox(
+                            "Confirm permanent deletion",
+                            key="confirm_delete_checkbox",
+                        )
 
                     with act_col1:
                         toggle_label = "⏸ Pause Schedule" if is_active else "▶ Resume Schedule"
@@ -349,10 +356,6 @@ def main() -> None:
                             st.rerun()
 
                     with act_col2:
-                        confirm_delete = st.checkbox(
-                            "Confirm permanent deletion",
-                            key="confirm_delete_checkbox",
-                        )
                         if st.button(
                             "🗑 Delete Schedule",
                             use_container_width=True,
