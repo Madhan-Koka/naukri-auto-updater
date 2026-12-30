@@ -491,6 +491,16 @@ def parse_args() -> argparse.Namespace:
         default=16,
         help="Matching window in minutes (+/-) around current IST time (default: 16).",
     )
+    parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Launch the browser visibly (headless=False) for local testing.",
+    )
+    parser.add_argument(
+        "--chrome",
+        action="store_true",
+        help="Use locally installed Google Chrome (channel='chrome') instead of bundled Chromium.",
+    )
     return parser.parse_args()
 
 
@@ -516,14 +526,16 @@ def main() -> int:
     logger.info("Found %d active user(s) to process.", len(users))
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-blink-features=AutomationControlled",
+        launch_kwargs: dict[str, Any] = {
+            "headless": not args.headed,
+            "args": [
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
             ],
-        )
+        }
+        if args.chrome:
+            launch_kwargs["channel"] = "chrome"
+        browser = p.chromium.launch(**launch_kwargs)
         try:
             for user in users:
                 user_id = user["id"]

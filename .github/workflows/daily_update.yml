@@ -42,17 +42,12 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Cache Playwright Chromium browser
-        id: playwright-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('requirements.txt') }}
-
-      - name: Install Playwright Chromium & system deps
+      - name: Install Google Chrome and Xvfb
         run: |
-          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
-            playwright install chromium
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            playwright install chrome
           fi
           playwright install-deps chromium
 
@@ -65,7 +60,7 @@ jobs:
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
         run: |
-          ARGS=""
+          ARGS="--headed --chrome"
           if [ "${{ github.event.inputs.run_all }}" = "true" ]; then
             ARGS="$ARGS --all"
           fi
@@ -75,4 +70,4 @@ jobs:
           if [ -n "${{ github.event.inputs.email }}" ]; then
             ARGS="$ARGS --email '${{ github.event.inputs.email }}'"
           fi
-          eval python updater.py $ARGS
+          eval xvfb-run --auto-servernum --server-args="-screen 0 1366x768x24" python updater.py $ARGS
