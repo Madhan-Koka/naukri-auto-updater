@@ -157,34 +157,46 @@ def main() -> None:
         # Initialize custom time list in session state
         if "selected_times" not in st.session_state:
             st.session_state["selected_times"] = ["09:00 AM"]
+        if "times_multiselect" not in st.session_state:
+            st.session_state["times_multiselect"] = list(st.session_state["selected_times"])
+
+        def _add_custom_time() -> None:
+            new_time = (
+                f"{st.session_state['custom_hour']}:"
+                f"{st.session_state['custom_minute']} "
+                f"{st.session_state['custom_ampm']}"
+            )
+            current = list(st.session_state["selected_times"])
+            if new_time not in current:
+                updated = sorted(current + [new_time], key=time_sort_key)
+                st.session_state["selected_times"] = updated
+                st.session_state["times_multiselect"] = updated
+
+        def _sync_times_from_widget() -> None:
+            st.session_state["selected_times"] = sorted(
+                list(st.session_state["times_multiselect"]),
+                key=time_sort_key,
+            )
 
         st.markdown("**Preferred Update Times (IST — 12-hour format)**")
         t_col1, t_col2, t_col3, t_col4 = st.columns([1.2, 1.2, 1.2, 1.4])
         with t_col1:
-            sel_hour = st.selectbox("Hour", options=HOURS_12, index=8, key="custom_hour")  # Default: 09
+            st.selectbox("Hour", options=HOURS_12, index=8, key="custom_hour")  # Default: 09
         with t_col2:
-            sel_minute = st.selectbox("Minute", options=MINUTES_60, index=0, key="custom_minute")  # Default: 00
+            st.selectbox("Minute", options=MINUTES_60, index=0, key="custom_minute")  # Default: 00
         with t_col3:
-            sel_ampm = st.selectbox("AM / PM", options=AM_PM_OPTIONS, index=0, key="custom_ampm")  # Default: AM
+            st.selectbox("AM / PM", options=AM_PM_OPTIONS, index=0, key="custom_ampm")  # Default: AM
         with t_col4:
             st.write("")
             st.write("")
-            if st.button("➕ Add Time", use_container_width=True):
-                new_time = f"{sel_hour}:{sel_minute} {sel_ampm}"
-                current = list(st.session_state["selected_times"])
-                if new_time not in current:
-                    current.append(new_time)
-                    st.session_state["selected_times"] = sorted(current, key=time_sort_key)
+            st.button("➕ Add Time", use_container_width=True, on_click=_add_custom_time)
 
-        selected_times = st.multiselect(
+        st.multiselect(
             "Scheduled times (remove any by clicking ×)",
             options=st.session_state["selected_times"],
-            default=st.session_state["selected_times"],
             key="times_multiselect",
+            on_change=_sync_times_from_widget,
         )
-        # Keep session state in sync if the user removes a chip
-        if selected_times != st.session_state["selected_times"]:
-            st.session_state["selected_times"] = sorted(selected_times, key=time_sort_key)
 
         st.divider()
 
