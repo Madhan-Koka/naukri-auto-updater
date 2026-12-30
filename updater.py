@@ -164,8 +164,18 @@ def apply_stealth_scripts(page: Page) -> None:
 
 
 def detect_otp_or_captcha(page: Page) -> Optional[str]:
-    """Check visible page text for OTP or CAPTCHA verification prompts."""
-    body_text = page.locator("body").inner_text(timeout=5000).lower()
+    """Check visible page text for OTP, CAPTCHA, or WAF/Access Denied prompts."""
+    try:
+        body_text = page.locator("body").inner_text(timeout=5000).lower()
+    except Exception:
+        body_text = ""
+
+    access_denied_markers = (
+        "access denied",
+        "you don't have permission to access",
+        "errors.edgesuite.net",
+        "request blocked",
+    )
     otp_markers = (
         "enter otp",
         "verify otp",
@@ -179,6 +189,11 @@ def detect_otp_or_captcha(page: Page) -> Optional[str]:
         "are you a human",
         "security check",
     )
+    if any(marker in body_text for marker in access_denied_markers):
+        return (
+            "Naukri blocked the cloud runner IP (Access Denied / WAF). "
+            "Try running updater.py from a home/local IP or self-hosted GitHub runner."
+        )
     if any(marker in body_text for marker in otp_markers):
         return "Naukri requested OTP verification during login."
     if any(marker in body_text for marker in captcha_markers):
@@ -186,21 +201,68 @@ def detect_otp_or_captcha(page: Page) -> Optional[str]:
     return None
 
 
+def log_page_diagnostics(page: Page, context_label: str) -> None:
+    """Log safe page diagnostics (URL, title, body snippet — never credentials)."""
+    try:
+        title = page.title()
+    except Exception:
+        title = "<unavailable>"
+    try:
+        snippet = page.locator("body").inner_text(timeout=3000).strip().replace("\n", " ")[:300]
+    except Exception:
+        snippet = "<unavailable>"
+    logger.warning("[%s] url=%s | title=%s | body=%s", context_label, page.url, title, snippet)
+
+
 def login_to_naukri(page: Page, email: str, password: str) -> None:
     """Log into Naukri using explicit waits and raise typed errors on failure."""
+    username_selector = (
+        "#usernameField, "
+        "input[name='username'], "
+        "input[type='email'], "
+        "input[placeholder*='Email' i], "
+        "input[placeholder*='Username' i], "
+        "input[placeholder*='Mobile' i]"
+    )
+    password_selector = "#passwordField, input[type='password']"
+
     logger.info("Navigating to Naukri login page for %s", email)
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
+    page.wait_for_timeout(3000)
 
-    username_input = page.locator(
-        "#usernameField, input[placeholder*='Email' i], input[placeholder*='Username' i]"
-    ).first
-    password_input = page.locator(
-        "#passwordField, input[type='password']"
-    ).first
+    # Check immediately if Naukri served an Access Denied / CAPTCHA page
+    challenge = detect_otp_or_captcha(page)
+    if challenge:
+        log_page_diagnostics(page, "login-page-challenge")
+        raise NeedsOTPOrVerificationError(challenge)
 
-    username_input.wait_for(state="visible", timeout=20000)
+    username_input = page.locator(username_selector).first
+
+    # Fallback: try opening the login drawer from the homepage if /nlogin/login didn't render the form
+    if username_input.count() == 0 or not username_input.is_visible():
+        log_page_diagnostics(page, "nlogin-fallback")
+        logger.info("Login input not immediately visible on /nlogin/login; trying homepage login drawer.")
+        page.goto("https://www.naukri.com/", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(3000)
+        challenge = detect_otp_or_captcha(page)
+        if challenge:
+            log_page_diagnostics(page, "homepage-challenge")
+            raise NeedsOTPOrVerificationError(challenge)
+        login_btn = page.locator("#login_Layer, a:has-text('Login')").first
+        if login_btn.count() > 0 and login_btn.is_visible():
+            login_btn.click()
+            page.wait_for_timeout(2000)
+        username_input = page.locator(username_selector).first
+
+    try:
+        username_input.wait_for(state="visible", timeout=20000)
+    except PlaywrightTimeoutError:
+        log_page_diagnostics(page, "username-not-found")
+        raise
+
     username_input.fill(email)
 
+    password_input = page.locator(password_selector).first
     password_input.wait_for(state="visible", timeout=15000)
     password_input.fill(password)
 
@@ -220,6 +282,7 @@ def login_to_naukri(page: Page, email: str, password: str) -> None:
     # Still on login page — inspect why
     challenge = detect_otp_or_captcha(page)
     if challenge:
+        log_page_diagnostics(page, "post-login-challenge")
         raise NeedsOTPOrVerificationError(challenge)
 
     error_locator = page.locator(
@@ -230,6 +293,7 @@ def login_to_naukri(page: Page, email: str, password: str) -> None:
         if err_text:
             raise LoginFailedError(f"Login rejected: {err_text}")
 
+    log_page_diagnostics(page, "post-login-stuck")
     raise LoginFailedError("Login did not redirect from the login page. Check credentials or retry later.")
 
 
