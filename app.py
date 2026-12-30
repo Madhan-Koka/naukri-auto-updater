@@ -297,38 +297,75 @@ def main() -> None:
         if st.button("Check Status", use_container_width=True):
             if not lookup_email:
                 st.warning("Please enter an email address first.")
+                st.session_state.pop("status_active_email", None)
             else:
-                try:
-                    record = fetch_user_record(supabase, lookup_email)
-                    if not record:
-                        st.info("No schedule found for that email address.")
-                    else:
-                        status = record.get("last_status") or "Pending"
-                        render_status_badge(status)
+                st.session_state["status_active_email"] = lookup_email
 
-                        m1, m2, m3 = st.columns(3)
-                        m1.metric("Schedule (IST)", record.get("update_time_ist", "—"))
-                        m2.metric("Field", record.get("field_type", "—"))
-                        m3.metric("Active", "Yes" if record.get("is_active") else "Paused")
+        active_email = st.session_state.get("status_active_email")
+        if active_email:
+            try:
+                record = fetch_user_record(supabase, active_email)
+                if not record:
+                    st.info("No schedule found for that email address.")
+                else:
+                    status = record.get("last_status") or "Pending"
+                    is_active = bool(record.get("is_active"))
+                    render_status_badge(status)
 
-                        st.markdown(f"**Last Run:** {format_ist_timestamp(record.get('last_run_at'))}")
-                        st.markdown(f"**Last Applied Value:** `{record.get('last_value') or 'None yet'}`")
-                        st.markdown(
-                            f"**Toggle Pair:** `{record.get('value_a')}` ⇄ `{record.get('value_b')}`"
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Schedule (IST)", record.get("update_time_ist", "—"))
+                    m2.metric("Field", record.get("field_type", "—"))
+                    m3.metric("Active", "Yes" if is_active else "Paused")
+
+                    st.markdown(f"**Last Run:** {format_ist_timestamp(record.get('last_run_at'))}")
+                    st.markdown(f"**Last Applied Value:** `{record.get('last_value') or 'None yet'}`")
+                    st.markdown(
+                        f"**Toggle Pair:** `{record.get('value_a')}` ⇄ `{record.get('value_b')}`"
+                    )
+
+                    last_error = record.get("last_error")
+                    if last_error:
+                        with st.expander("Last Error Details", expanded=True):
+                            st.code(last_error, language="text")
+
+                    if status == "Needs OTP":
+                        st.info(
+                            "Tip: Log in to Naukri manually from a browser to clear any OTP/CAPTCHA challenge, "
+                            "or verify your saved password in the Configure Schedule tab."
                         )
 
-                        last_error = record.get("last_error")
-                        if last_error:
-                            with st.expander("Last Error Details", expanded=True):
-                                st.code(last_error, language="text")
+                    st.divider()
+                    st.markdown("**Manage Schedule**")
+                    act_col1, act_col2 = st.columns(2)
 
-                        if status == "Needs OTP":
-                            st.info(
-                                "Tip: Log in to Naukri manually from a browser to clear any OTP/CAPTCHA challenge, "
-                                "or verify your saved password in the Configure Schedule tab."
+                    with act_col1:
+                        toggle_label = "⏸ Pause Schedule" if is_active else "▶ Resume Schedule"
+                        if st.button(toggle_label, use_container_width=True, key="btn_toggle_active"):
+                            new_state = not is_active
+                            supabase.table(TABLE_NAME).update({"is_active": new_state}).eq("email", active_email).execute()
+                            st.success(
+                                f"Schedule for **{active_email}** is now **{'Active' if new_state else 'Paused'}**."
                             )
-                except Exception as exc:
-                    st.error(f"Failed to fetch status: {exc}")
+                            st.rerun()
+
+                    with act_col2:
+                        confirm_delete = st.checkbox(
+                            "Confirm permanent deletion",
+                            key="confirm_delete_checkbox",
+                        )
+                        if st.button(
+                            "🗑 Delete Schedule",
+                            use_container_width=True,
+                            disabled=not confirm_delete,
+                            key="btn_delete_schedule",
+                        ):
+                            supabase.table(TABLE_NAME).delete().eq("email", active_email).execute()
+                            st.session_state.pop("status_active_email", None)
+                            st.session_state["confirm_delete_checkbox"] = False
+                            st.success(f"Deleted schedule and saved credentials for **{active_email}**.")
+                            st.rerun()
+            except Exception as exc:
+                st.error(f"Failed to fetch status: {exc}")
 
     st.divider()
     st.caption(
