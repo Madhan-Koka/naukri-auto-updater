@@ -104,15 +104,11 @@ def render_status_badge(status: str) -> None:
 def main() -> None:
     st.set_page_config(
         page_title="Naukri Auto-Updater",
-        page_icon="🔄",
         layout="centered",
     )
 
-    st.title("🔄 Naukri Auto-Updater")
-    st.caption(
-        "Keep your Naukri profile active by automatically toggling a profile field on a daily IST schedule. "
-        "Passwords are encrypted at rest with Fernet (AES-128-CBC + HMAC)."
-    )
+    st.title("Naukri Auto-Updater")
+    st.caption("Updating the Naukri profile without human intervention.")
 
     supabase = get_supabase_client()
     encryption_key = get_config_value("ENCRYPTION_KEY")
