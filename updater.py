@@ -272,12 +272,23 @@ def login_to_naukri(page: Page, email: str, password: str) -> None:
     submit_btn.wait_for(state="visible", timeout=10000)
     submit_btn.click()
 
-    # Wait briefly for redirect or inline error/OTP prompt
-    page.wait_for_timeout(4000)
-
-    # Check if login succeeded (left the login URL)
-    if "/nlogin/" not in page.url.lower():
-        return
+    # Wait up to 20s for redirect off /nlogin/, logged-in profile link/drawer, or OTP/CAPTCHA
+    for _ in range(10):
+        page.wait_for_timeout(2000)
+        if "/nlogin/" not in page.url.lower():
+            return
+        try:
+            logged_in_marker = page.locator(
+                "img[alt*='naukri user profile' i], .nI-gNb-drawer, a[href*='/mnjuser/profile']"
+            )
+            if logged_in_marker.count() > 0:
+                return
+        except Exception:
+            pass
+        challenge = detect_otp_or_captcha(page)
+        if challenge:
+            log_page_diagnostics(page, "post-login-challenge")
+            raise NeedsOTPOrVerificationError(challenge)
 
     # Still on login page — inspect why
     challenge = detect_otp_or_captcha(page)
