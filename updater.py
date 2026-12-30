@@ -178,6 +178,9 @@ def detect_otp_or_captcha(page: Page) -> Optional[str]:
     )
     otp_markers = (
         "enter otp",
+        "enter the otp",
+        "otp sent to",
+        "your otp should arrive",
         "verify otp",
         "one time password",
         "verification code",
