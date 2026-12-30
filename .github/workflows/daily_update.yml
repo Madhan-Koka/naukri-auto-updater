@@ -1,0 +1,86 @@
+name: Daily Naukri Profile Auto-Updater
+
+on:
+  schedule:
+    # IST (UTC+5:30) -> UTC cron conversions:
+    - cron: '30 0 * * *'   # 06:00 AM IST
+    - cron: '30 3 * * *'   # 09:00 AM IST
+    - cron: '30 6 * * *'   # 12:00 PM IST
+    - cron: '30 12 * * *'  # 06:00 PM IST
+    - cron: '30 18 * * *'  # 12:00 AM IST
+
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Optional IST slot to run (leave empty for auto-detect)'
+        required: false
+        type: choice
+        options:
+          - ''
+          - '06:00 AM'
+          - '09:00 AM'
+          - '12:00 PM'
+          - '06:00 PM'
+          - '12:00 AM'
+      email:
+        description: 'Optional single email address to test'
+        required: false
+        type: string
+      run_all:
+        description: 'Run for all active users regardless of slot'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  run-updater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('requirements.txt') }}
+
+      - name: Install Playwright Chromium & system deps
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            playwright install chromium
+          fi
+          playwright install-deps chromium
+
+      - name: Run Naukri Auto-Updater Worker
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          # Optional Gmail SMTP alerts for login failures (OTP/CAPTCHA/wrong password)
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.run_all }}" = "true" ]; then
+            ARGS="$ARGS --all"
+          fi
+          if [ -n "${{ github.event.inputs.slot }}" ]; then
+            ARGS="$ARGS --slot '${{ github.event.inputs.slot }}'"
+          fi
+          if [ -n "${{ github.event.inputs.email }}" ]; then
+            ARGS="$ARGS --email '${{ github.event.inputs.email }}'"
+          fi
+          eval python updater.py $ARGS
