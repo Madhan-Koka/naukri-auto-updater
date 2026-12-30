@@ -59,15 +59,16 @@ jobs:
           # Optional Gmail SMTP alerts for login failures (OTP/CAPTCHA/wrong password)
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+        shell: bash
         run: |
-          ARGS="--headed --chrome"
+          ARGS=(--headed --chrome)
           if [ "${{ github.event.inputs.run_all }}" = "true" ]; then
-            ARGS="$ARGS --all"
+            ARGS+=(--all)
           fi
           if [ -n "${{ github.event.inputs.slot }}" ]; then
-            ARGS="$ARGS --slot '${{ github.event.inputs.slot }}'"
+            ARGS+=(--slot "${{ github.event.inputs.slot }}")
           fi
           if [ -n "${{ github.event.inputs.email }}" ]; then
-            ARGS="$ARGS --email '${{ github.event.inputs.email }}'"
+            ARGS+=(--email "${{ github.event.inputs.email }}")
           fi
-          eval xvfb-run --auto-servernum --server-args="-screen 0 1366x768x24" python updater.py $ARGS
+          xvfb-run --auto-servernum --server-args="-screen 0 1366x768x24" python updater.py "${ARGS[@]}"
