@@ -208,7 +208,7 @@ def log_page_diagnostics(page: Page, context_label: str) -> None:
     except Exception:
         title = "<unavailable>"
     try:
-        snippet = page.locator("body").inner_text(timeout=3000).strip().replace("\n", " ")[:300]
+        snippet = page.locator("body").inner_text(timeout=3000).strip().replace("\n", " ")[:900]
     except Exception:
         snippet = "<unavailable>"
     logger.warning("[%s] url=%s | title=%s | body=%s", context_label, page.url, title, snippet)
