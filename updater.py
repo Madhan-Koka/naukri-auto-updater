@@ -13,11 +13,16 @@ CAPTCHA, or invalid credentials) when SMTP_EMAIL and SMTP_APP_PASSWORD are set.
 from __future__ import annotations
 
 import argparse
+import email as email_stdlib
+import imaplib
 import logging
 import os
+import re
 import smtplib
 import sys
+import time
 from datetime import datetime, timedelta, timezone
+from email.header import decode_header
 from email.message import EmailMessage
 from typing import Any, Optional
 
@@ -116,6 +121,165 @@ def get_supabase_client() -> Client:
     if not url or not key:
         raise RuntimeError("Missing SUPABASE_URL or SUPABASE_KEY environment variables.")
     return create_client(url, key)
+
+
+def _decode_mime_header(value: Optional[str]) -> str:
+    if not value:
+        return ""
+    parts = decode_header(value)
+    decoded: list[str] = []
+    for chunk, charset in parts:
+        if isinstance(chunk, bytes):
+            decoded.append(chunk.decode(charset or "utf-8", errors="ignore"))
+        else:
+            decoded.append(str(chunk))
+    return "".join(decoded)
+
+
+def _extract_message_text(msg: email_stdlib.message.Message) -> str:
+    chunks: list[str] = []
+    if msg.is_multipart():
+        for part in msg.walk():
+            content_type = part.get_content_type()
+            disposition = str(part.get("Content-Disposition") or "")
+            if content_type in ("text/plain", "text/html") and "attachment" not in disposition:
+                payload = part.get_payload(decode=True)
+                if payload:
+                    charset = part.get_content_charset() or "utf-8"
+                    chunks.append(payload.decode(charset, errors="ignore"))
+    else:
+        payload = msg.get_payload(decode=True)
+        if payload:
+            charset = msg.get_content_charset() or "utf-8"
+            chunks.append(payload.decode(charset, errors="ignore"))
+    return "\n".join(chunks)
+
+
+def fetch_naukri_otp_from_gmail(
+    recipient_email: str,
+    initial_wait_seconds: int = 15,
+    max_attempts: int = 6,
+    poll_interval_seconds: int = 8,
+) -> Optional[str]:
+    """
+    Fetch the latest unread 6-digit Naukri OTP from Gmail via IMAP (port 993).
+    Only runs when SMTP_EMAIL matches recipient_email so multi-user runs never
+    cross-read another user's inbox. Never logs the OTP code or App Password.
+    """
+    imap_email = os.environ.get("SMTP_EMAIL", "").strip()
+    imap_app_password = os.environ.get("SMTP_APP_PASSWORD", "").strip()
+
+    if not imap_email or not imap_app_password:
+        logger.info("SMTP_EMAIL/SMTP_APP_PASSWORD not set; skipping automatic Gmail IMAP OTP fetch.")
+        return None
+
+    if imap_email.lower() != recipient_email.strip().lower():
+        logger.info("Skipping IMAP OTP fetch because SMTP_EMAIL does not match %s.", recipient_email)
+        return None
+
+    logger.info("Waiting %ds for Naukri OTP email to arrive in Gmail...", initial_wait_seconds)
+    time.sleep(initial_wait_seconds)
+
+    otp_pattern = re.compile(r"\b(\d{6})\b")
+
+    for attempt in range(1, max_attempts + 1):
+        mail: Optional[imaplib.IMAP4_SSL] = None
+        try:
+            mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+            mail.login(imap_email, imap_app_password)
+            mail.select("INBOX")
+
+            status, data = mail.search(None, '(UNSEEN FROM "naukri")')
+            if status == "OK" and data and data[0]:
+                msg_ids = data[0].split()
+                # Check newest unread Naukri emails first
+                for msg_id in reversed(msg_ids[-5:]):
+                    fetch_status, msg_data = mail.fetch(msg_id, "(RFC822)")
+                    if fetch_status != "OK" or not msg_data:
+                        continue
+                    raw_email = None
+                    for item in msg_data:
+                        if isinstance(item, tuple) and len(item) >= 2:
+                            raw_email = item[1]
+                            break
+                    if not raw_email:
+                        continue
+
+                    parsed_msg = email_stdlib.message_from_bytes(raw_email)
+                    subject = _decode_mime_header(parsed_msg.get("Subject"))
+                    body = _extract_message_text(parsed_msg)
+                    combined = f"{subject}\n{body}"
+
+                    if "otp" not in combined.lower() and "verification" not in combined.lower():
+                        continue
+
+                    match = otp_pattern.search(combined)
+                    if match:
+                        # Mark message as read so a future run doesn't reuse an old OTP
+                        mail.store(msg_id, "+FLAGS", "\\Seen")
+                        logger.info("OTP email found in Gmail on attempt %d/%d.", attempt, max_attempts)
+                        return match.group(1)
+
+            logger.info("OTP email not yet available (attempt %d/%d); retrying...", attempt, max_attempts)
+        except Exception as exc:
+            logger.warning("Gmail IMAP check failed on attempt %d/%d: %s", attempt, max_attempts, exc)
+        finally:
+            if mail is not None:
+                try:
+                    mail.logout()
+                except Exception:
+                    pass
+
+        if attempt < max_attempts:
+            time.sleep(poll_interval_seconds)
+
+    return None
+
+
+def submit_otp_and_wait(page: Page, otp_code: str) -> bool:
+    """
+    Fill a 6-digit OTP into Naukri's OTP input (supports both 6 split boxes and
+    a single input field), click Verify, and wait for login redirect.
+    Never logs the OTP code.
+    """
+    # Case 1: 6 individual single-character digit inputs
+    split_inputs = page.locator("input[maxlength='1']:visible")
+    if split_inputs.count() >= 6:
+        for idx in range(6):
+            split_inputs.nth(idx).fill(otp_code[idx])
+    else:
+        # Case 2: single OTP input box
+        single_input = page.locator(
+            "input[placeholder*='OTP' i], "
+            "input[name*='otp' i], "
+            "input[id*='otp' i], "
+            "input[type='tel']:visible, "
+            "input[type='number']:visible, "
+            "input[type='text']:visible"
+        ).first
+        single_input.wait_for(state="visible", timeout=10000)
+        single_input.fill(otp_code)
+
+    verify_btn = page.locator(
+        "button:has-text('Verify'), button:has-text('Submit'), button[type='submit']"
+    ).first
+    verify_btn.wait_for(state="visible", timeout=10000)
+    verify_btn.click()
+    logger.info("OTP fetched and submitted")
+
+    for _ in range(10):
+        page.wait_for_timeout(2000)
+        if "/nlogin/" not in page.url.lower():
+            return True
+        try:
+            logged_in_marker = page.locator(
+                "img[alt*='naukri user profile' i], .nI-gNb-drawer, a[href*='/mnjuser/profile']"
+            )
+            if logged_in_marker.count() > 0:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def send_failure_alert(recipient_email: str, status: str, error_message: str) -> None:
@@ -217,6 +381,29 @@ def log_page_diagnostics(page: Page, context_label: str) -> None:
     logger.warning("[%s] url=%s | title=%s | body=%s", context_label, page.url, title, snippet)
 
 
+def handle_otp_challenge(page: Page, email: str, challenge_message: str) -> None:
+    """
+    If Naukri shows an OTP prompt (not CAPTCHA/Access Denied), attempt to fetch
+    and submit the 6-digit OTP via Gmail IMAP. Raises NeedsOTPOrVerificationError
+    if IMAP is unavailable, fails, or does not redirect.
+    """
+    lowered = challenge_message.lower()
+    if "otp" not in lowered:
+        raise NeedsOTPOrVerificationError(challenge_message)
+
+    logger.warning("OTP challenge triggered by Naukri.")
+    otp_code = fetch_naukri_otp_from_gmail(email)
+    if not otp_code:
+        raise NeedsOTPOrVerificationError(challenge_message)
+
+    redirected = submit_otp_and_wait(page, otp_code)
+    # Clear OTP from memory immediately
+    otp_code = ""  # noqa: F841
+    if not redirected:
+        log_page_diagnostics(page, "post-otp-stuck")
+        raise NeedsOTPOrVerificationError("OTP was submitted, but Naukri did not redirect after verification.")
+
+
 def login_to_naukri(page: Page, email: str, password: str) -> None:
     """Log into Naukri using explicit waits and raise typed errors on failure."""
     username_selector = (
@@ -232,6 +419,18 @@ def login_to_naukri(page: Page, email: str, password: str) -> None:
     logger.info("Navigating to Naukri login page for %s", email)
     page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
     page.wait_for_timeout(3000)
+
+    # If the browser session is already authenticated, skip login and go straight to profile
+    if "/nlogin/" not in page.url.lower():
+        try:
+            logged_in_marker = page.locator(
+                "img[alt*='naukri user profile' i], .nI-gNb-drawer, a[href*='/mnjuser/profile']"
+            )
+            if logged_in_marker.count() > 0:
+                logger.info("Session is already logged in for %s; skipping login form.", email)
+                return
+        except Exception:
+            pass
 
     # Check immediately if Naukri served an Access Denied / CAPTCHA page
     challenge = detect_otp_or_captcha(page)
@@ -291,13 +490,15 @@ def login_to_naukri(page: Page, email: str, password: str) -> None:
         challenge = detect_otp_or_captcha(page)
         if challenge:
             log_page_diagnostics(page, "post-login-challenge")
-            raise NeedsOTPOrVerificationError(challenge)
+            handle_otp_challenge(page, email, challenge)
+            return
 
     # Still on login page — inspect why
     challenge = detect_otp_or_captcha(page)
     if challenge:
         log_page_diagnostics(page, "post-login-challenge")
-        raise NeedsOTPOrVerificationError(challenge)
+        handle_otp_challenge(page, email, challenge)
+        return
 
     error_locator = page.locator(
         ".err-container, .erLbl, [class*='error' i], .server-err"
