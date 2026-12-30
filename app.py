@@ -49,12 +49,16 @@ def get_config_value(key: str) -> str:
 
 
 @st.cache_resource(show_spinner=False)
+def _build_supabase_client(url: str, key: str) -> Client:
+    return create_client(url, key)
+
+
 def get_supabase_client() -> Optional[Client]:
     url = get_config_value("SUPABASE_URL")
     key = get_config_value("SUPABASE_KEY")
     if not url or not key:
         return None
-    return create_client(url, key)
+    return _build_supabase_client(url, key)
 
 
 def format_ist_timestamp(iso_str: Optional[str]) -> str:
