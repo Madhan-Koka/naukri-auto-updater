@@ -2,32 +2,24 @@ name: Daily Naukri Profile Auto-Updater
 
 on:
   schedule:
-    # IST (UTC+5:30) -> UTC cron conversions:
-    - cron: '30 0 * * *'   # 06:00 AM IST
-    - cron: '30 3 * * *'   # 09:00 AM IST
-    - cron: '30 6 * * *'   # 12:00 PM IST
-    - cron: '30 12 * * *'  # 06:00 PM IST
-    - cron: '30 18 * * *'  # 12:00 AM IST
+    # Runs every 30 minutes (UTC) so custom 12-hour IST times and multiple daily updates
+    # per user are picked up automatically within +/- 16 minutes.
+    # For tighter private-repo minute budgets, you can switch to '30 * * * *' (hourly)
+    # and pass '--window 32' to updater.py.
+    - cron: '*/30 * * * *'
 
   workflow_dispatch:
     inputs:
       slot:
-        description: 'Optional IST slot to run (leave empty for auto-detect)'
+        description: 'Optional custom 12-hour IST time to test (e.g., 09:15 AM)'
         required: false
-        type: choice
-        options:
-          - ''
-          - '06:00 AM'
-          - '09:00 AM'
-          - '12:00 PM'
-          - '06:00 PM'
-          - '12:00 AM'
+        type: string
       email:
         description: 'Optional single email address to test'
         required: false
         type: string
       run_all:
-        description: 'Run for all active users regardless of slot'
+        description: 'Run for all active users regardless of schedule time'
         required: false
         type: boolean
         default: false

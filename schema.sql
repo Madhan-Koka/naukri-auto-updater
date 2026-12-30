@@ -7,8 +7,7 @@ create table if not exists public.users_schedule (
     id uuid primary key default gen_random_uuid(),
     email text not null unique,
     encrypted_password text not null,
-    update_time_ist text not null default '09:00 AM'
-        check (update_time_ist in ('06:00 AM', '09:00 AM', '12:00 PM', '06:00 PM', '12:00 AM')),
+    update_time_ist text not null default '09:00 AM',
     field_type text not null default 'Profile Name'
         check (field_type in ('Profile Name', 'Resume Headline')),
     value_a text not null,
@@ -48,3 +47,7 @@ create trigger trg_users_schedule_updated_at
 -- Both app.py (Streamlit server) and updater.py (GitHub Actions) authenticate
 -- using the Supabase service_role key, which bypasses RLS safely on the backend.
 alter table public.users_schedule enable row level security;
+
+-- Grant table privileges to service_role (required on newer Supabase projects)
+grant usage on schema public to service_role;
+grant select, insert, update, delete on table public.users_schedule to service_role;

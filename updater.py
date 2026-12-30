@@ -46,15 +46,6 @@ TABLE_NAME = "users_schedule"
 LOGIN_URL = "https://www.naukri.com/nlogin/login"
 PROFILE_URL = "https://www.naukri.com/mnjuser/profile"
 
-# Mapping of supported IST labels to (hour, minute) in 24-hour IST
-IST_SLOTS: dict[str, tuple[int, int]] = {
-    "12:00 AM": (0, 0),
-    "06:00 AM": (6, 0),
-    "09:00 AM": (9, 0),
-    "12:00 PM": (12, 0),
-    "06:00 PM": (18, 0),
-}
-
 REALISTIC_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -70,27 +61,53 @@ class LoginFailedError(RuntimeError):
     """Raised when login fails due to invalid credentials or timeout."""
 
 
-def current_ist_slot(now_utc: Optional[datetime] = None, tolerance_minutes: int = 45) -> Optional[str]:
-    """
-    Determine which configured IST slot matches the current time within a tolerance window.
-    A generous tolerance handles GitHub Actions cron startup delays cleanly.
-    """
+def parse_ist_time_minutes(time_label: str) -> Optional[int]:
+    """Parse a 12-hour IST string (e.g., '09:15 AM' or '12:00 PM') into minutes since midnight."""
+    cleaned = time_label.strip().upper()
+    if not cleaned:
+        return None
+    try:
+        dt = datetime.strptime(cleaned, "%I:%M %p")
+        return dt.hour * 60 + dt.minute
+    except ValueError:
+        return None
+
+
+def parse_user_times(update_time_ist: Optional[str]) -> list[str]:
+    """Split a comma-separated update_time_ist value into individual time labels."""
+    if not update_time_ist:
+        return []
+    return [part.strip().upper() for part in update_time_ist.split(",") if part.strip()]
+
+
+def time_matches_window(
+    target_time_label: str,
+    now_utc: Optional[datetime] = None,
+    tolerance_minutes: int = 16,
+) -> bool:
+    """Return True if target_time_label (12-hour IST) falls within +/- tolerance_minutes of now."""
+    target_minutes = parse_ist_time_minutes(target_time_label)
+    if target_minutes is None:
+        return False
+
     now_ist = (now_utc or datetime.now(timezone.utc)).astimezone(IST)
     current_minutes = now_ist.hour * 60 + now_ist.minute
 
-    best_slot: Optional[str] = None
-    best_diff = tolerance_minutes + 1
+    raw_diff = abs(current_minutes - target_minutes)
+    circular_diff = min(raw_diff, 1440 - raw_diff)
+    return circular_diff <= tolerance_minutes
 
-    for label, (hour, minute) in IST_SLOTS.items():
-        slot_minutes = hour * 60 + minute
-        raw_diff = abs(current_minutes - slot_minutes)
-        # Handle midnight wrap-around (e.g., 23:50 vs 00:00)
-        circular_diff = min(raw_diff, 1440 - raw_diff)
-        if circular_diff <= tolerance_minutes and circular_diff < best_diff:
-            best_diff = circular_diff
-            best_slot = label
 
-    return best_slot
+def recently_ran(last_run_at: Optional[str], now_utc: datetime, cooldown_minutes: int) -> bool:
+    """Prevent duplicate runs within the same cron window for the same user."""
+    if not last_run_at:
+        return False
+    try:
+        last_dt = datetime.fromisoformat(last_run_at.replace("Z", "+00:00"))
+        elapsed_seconds = (now_utc - last_dt).total_seconds()
+        return elapsed_seconds < cooldown_minutes * 60
+    except ValueError:
+        return False
 
 
 def get_supabase_client() -> Client:
@@ -346,27 +363,53 @@ def fetch_target_users(
     slot: Optional[str],
     target_email: Optional[str],
     run_all: bool,
+    tolerance_minutes: int,
 ) -> list[dict[str, Any]]:
     query = supabase.table(TABLE_NAME).select("*").eq("is_active", True)
 
     if target_email:
         query = query.eq("email", target_email.strip().lower())
-    elif not run_all:
-        if not slot:
-            logger.info("Current IST time does not fall within a configured schedule window.")
-            return []
-        query = query.eq("update_time_ist", slot)
 
     response = query.execute()
-    return response.data or []
+    rows = response.data or []
+
+    # Manual targeted email or run-all overrides time window filtering
+    if target_email or run_all:
+        return rows
+
+    now_utc = datetime.now(timezone.utc)
+
+    # Explicit --slot flag matches users who included that time
+    if slot:
+        normalized_slot = slot.strip().upper()
+        matched: list[dict[str, Any]] = []
+        for row in rows:
+            times = parse_user_times(row.get("update_time_ist"))
+            if any(
+                parse_ist_time_minutes(t) == parse_ist_time_minutes(normalized_slot)
+                for t in times
+            ):
+                matched.append(row)
+        return matched
+
+    # Scheduled cron run: match any user who has at least one time inside +/- tolerance_minutes
+    matched = []
+    for row in rows:
+        times = parse_user_times(row.get("update_time_ist"))
+        if not any(time_matches_window(t, now_utc=now_utc, tolerance_minutes=tolerance_minutes) for t in times):
+            continue
+        if recently_ran(row.get("last_run_at"), now_utc=now_utc, cooldown_minutes=tolerance_minutes):
+            logger.info("Skipping %s because it already ran within the last %d minutes.", row["email"], tolerance_minutes)
+            continue
+        matched.append(row)
+    return matched
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Naukri Auto-Updater Playwright Worker")
     parser.add_argument(
         "--slot",
-        choices=list(IST_SLOTS.keys()),
-        help="Manually specify an IST slot (e.g., '09:00 AM').",
+        help="Manually specify a 12-hour IST time (e.g., '09:15 AM').",
     )
     parser.add_argument(
         "--email",
@@ -376,7 +419,13 @@ def parse_args() -> argparse.Namespace:
         "--all",
         action="store_true",
         dest="run_all",
-        help="Run for all active users regardless of schedule slot.",
+        help="Run for all active users regardless of schedule time.",
+    )
+    parser.add_argument(
+        "--window",
+        type=int,
+        default=16,
+        help="Matching window in minutes (+/-) around current IST time (default: 16).",
     )
     return parser.parse_args()
 
@@ -385,15 +434,15 @@ def main() -> int:
     args = parse_args()
     supabase = get_supabase_client()
 
-    resolved_slot = args.slot or current_ist_slot()
-    now_ist = datetime.now(timezone.utc).astimezone(IST).strftime("%Y-%m-%d %H:%M IST")
-    logger.info("Worker started at %s (resolved slot: %s)", now_ist, resolved_slot or "None")
+    now_ist = datetime.now(timezone.utc).astimezone(IST).strftime("%Y-%m-%d %I:%M %p IST")
+    logger.info("Worker started at %s (window: +/- %d min, manual slot: %s)", now_ist, args.window, args.slot or "None")
 
     users = fetch_target_users(
         supabase=supabase,
-        slot=resolved_slot,
+        slot=args.slot,
         target_email=args.email,
         run_all=args.run_all,
+        tolerance_minutes=args.window,
     )
 
     if not users:

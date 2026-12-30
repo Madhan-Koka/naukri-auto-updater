@@ -21,13 +21,9 @@ load_dotenv()
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-TIME_SLOTS_IST = [
-    "06:00 AM",
-    "09:00 AM",
-    "12:00 PM",
-    "06:00 PM",
-    "12:00 AM",
-]
+HOURS_12 = [f"{h:02d}" for h in range(1, 13)]
+MINUTES_60 = [f"{m:02d}" for m in range(60)]
+AM_PM_OPTIONS = ["AM", "PM"]
 
 FIELD_OPTIONS = [
     "Profile Name",
@@ -35,6 +31,35 @@ FIELD_OPTIONS = [
 ]
 
 TABLE_NAME = "users_schedule"
+
+
+def time_sort_key(time_str: str) -> int:
+    """Convert 'HH:MM AM/PM' to minutes since midnight for chronological sorting."""
+    try:
+        dt = datetime.strptime(time_str.strip().upper(), "%I:%M %p")
+        return dt.hour * 60 + dt.minute
+    except ValueError:
+        return 9999
+
+
+def parse_times_csv(value: Optional[str]) -> list[str]:
+    """Parse comma-separated 12-hour IST time strings into a sorted, deduplicated list."""
+    if not value:
+        return []
+    seen: set[str] = set()
+    parsed: list[str] = []
+    for part in value.split(","):
+        cleaned = part.strip().upper()
+        if not cleaned:
+            continue
+        try:
+            normalized = datetime.strptime(cleaned, "%I:%M %p").strftime("%I:%M %p")
+        except ValueError:
+            continue
+        if normalized not in seen:
+            seen.add(normalized)
+            parsed.append(normalized)
+    return sorted(parsed, key=time_sort_key)
 
 
 def get_config_value(key: str) -> str:
@@ -126,8 +151,42 @@ def main() -> None:
         st.subheader("Register or Update Your Schedule")
         st.write(
             "Enter your Naukri email to create a new schedule or update an existing one. "
-            "If you are updating an existing account, leave the password blank to keep your saved encrypted password."
+            "Add as many custom daily update times (IST) as you want."
         )
+
+        # Initialize custom time list in session state
+        if "selected_times" not in st.session_state:
+            st.session_state["selected_times"] = ["09:00 AM"]
+
+        st.markdown("**Preferred Update Times (IST — 12-hour format)**")
+        t_col1, t_col2, t_col3, t_col4 = st.columns([1.2, 1.2, 1.2, 1.4])
+        with t_col1:
+            sel_hour = st.selectbox("Hour", options=HOURS_12, index=8, key="custom_hour")  # Default: 09
+        with t_col2:
+            sel_minute = st.selectbox("Minute", options=MINUTES_60, index=0, key="custom_minute")  # Default: 00
+        with t_col3:
+            sel_ampm = st.selectbox("AM / PM", options=AM_PM_OPTIONS, index=0, key="custom_ampm")  # Default: AM
+        with t_col4:
+            st.write("")
+            st.write("")
+            if st.button("➕ Add Time", use_container_width=True):
+                new_time = f"{sel_hour}:{sel_minute} {sel_ampm}"
+                current = list(st.session_state["selected_times"])
+                if new_time not in current:
+                    current.append(new_time)
+                    st.session_state["selected_times"] = sorted(current, key=time_sort_key)
+
+        selected_times = st.multiselect(
+            "Scheduled times (remove any by clicking ×)",
+            options=st.session_state["selected_times"],
+            default=st.session_state["selected_times"],
+            key="times_multiselect",
+        )
+        # Keep session state in sync if the user removes a chip
+        if selected_times != st.session_state["selected_times"]:
+            st.session_state["selected_times"] = sorted(selected_times, key=time_sort_key)
+
+        st.divider()
 
         with st.form("schedule_form", clear_on_submit=False):
             email = st.text_input(
@@ -141,19 +200,11 @@ def main() -> None:
                 placeholder="Required for new accounts; leave blank to keep existing password",
             )
 
-            col1, col2 = st.columns(2)
-            with col1:
-                update_time_ist = st.selectbox(
-                    "Preferred Update Time (IST)",
-                    options=TIME_SLOTS_IST,
-                    index=1,  # Default: 09:00 AM
-                )
-            with col2:
-                field_type = st.selectbox(
-                    "Update Field",
-                    options=FIELD_OPTIONS,
-                    index=0,  # Default: Profile Name
-                )
+            field_type = st.selectbox(
+                "Update Field",
+                options=FIELD_OPTIONS,
+                index=0,  # Default: Profile Name
+            )
 
             col_a, col_b = st.columns(2)
             with col_a:
@@ -172,8 +223,12 @@ def main() -> None:
             submitted = st.form_submit_button("Save Schedule", type="primary", use_container_width=True)
 
         if submitted:
+            times_to_save = sorted(st.session_state["selected_times"], key=time_sort_key)
             if not email or "@" not in email:
                 st.error("Please enter a valid Naukri email address.")
+                st.stop()
+            if not times_to_save:
+                st.error("Please add at least one preferred update time (IST).")
                 st.stop()
             if not value_a or not value_b:
                 st.error("Please provide both Toggle Value A and Toggle Value B.")
@@ -182,11 +237,13 @@ def main() -> None:
                 st.error("Toggle Value A and Toggle Value B must be different (case-sensitive).")
                 st.stop()
 
+            update_time_ist_csv = ", ".join(times_to_save)
+
             try:
                 existing = fetch_user_record(supabase, email)
                 payload: dict[str, Any] = {
                     "email": email,
-                    "update_time_ist": update_time_ist,
+                    "update_time_ist": update_time_ist_csv,
                     "field_type": field_type,
                     "value_a": value_a,
                     "value_b": value_b,
@@ -202,14 +259,14 @@ def main() -> None:
                 if existing:
                     supabase.table(TABLE_NAME).update(payload).eq("email", email).execute()
                     st.success(
-                        f"Updated schedule for **{email}** — runs daily at **{update_time_ist} IST** "
+                        f"Updated schedule for **{email}** — runs daily at **{update_time_ist_csv} IST** "
                         f"({'Active' if is_active else 'Paused'})."
                     )
                 else:
                     payload["last_status"] = "Pending"
                     supabase.table(TABLE_NAME).insert(payload).execute()
                     st.success(
-                        f"Registered **{email}** — your profile will update daily at **{update_time_ist} IST**."
+                        f"Registered **{email}** — your profile will update daily at **{update_time_ist_csv} IST**."
                     )
 
             except EncryptionConfigError as exc:
